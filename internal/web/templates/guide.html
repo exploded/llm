@@ -1,0 +1,49 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Guide</h2>
+  <p class="muted" style="margin-top:0">
+    Everything the <span class="help" tabindex="0" role="note">?<span class="help-bubble"><span class="help-title">This marker</span>Hover it — or tap it, or tab to it and it opens too. Markers like this one are attached to every number, control and label in the dashboard.</span></span>
+    markers around the dashboard say, collected in reading order. Nothing here is
+    hidden behind a hover: this page and the tooltips are generated from the same
+    source, so they cannot drift apart.
+  </p>
+  <div class="guide-toc">
+    {{range .Groups}}<a href="#{{.Slug}}">{{.Name}}</a>{{end}}
+  </div>
+</div>
+
+<div class="panel">
+  {{range .Groups}}
+  <div class="guide-group" id="{{.Slug}}">
+    <h3>{{.Name}}</h3>
+    {{range .Entries}}
+    <div class="guide-item">
+      <h4>{{.Title}}</h4>
+      <p>{{raw .Body}}</p>
+    </div>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <h2>Where to start</h2>
+  <div class="note-box">
+    A path through the dashboard that builds understanding in the right order:
+    <ul style="margin:8px 0 0 18px;padding:0">
+      <li><b>Tokenizer</b> first. Nothing else makes sense until you have seen text
+        become integers, and seen how different that looks per tokenizer.</li>
+      <li><b>Training</b> next, while a run is live. Watch the samples panel more than
+        the loss number — the loss falls smoothly, but the samples show you <em>what</em>
+        the model learned and roughly when.</li>
+      <li><b>Playground</b> once training has run a while. Fix the seed, then move one
+        sampling control at a time and read the difference.</li>
+      <li><b>Chat</b> last, and only with a fine-tuned model. The gap between what a
+        base model does and what a chat model does is the clearest demonstration on
+        this site that conversation is trained in, not emergent.</li>
+    </ul>
+  </div>
+</div>
+
+{{template "foot"}}

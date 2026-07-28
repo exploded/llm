@@ -1,0 +1,84 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Tokenizer explorer{{help "tok-explorer"}}</h2>
+  <p class="muted">
+    Type anything and see how each tokenizer splits it. Colours are derived from the
+    token id{{help "tok-colour"}}, so the same token is the same colour everywhere —
+    repeated tokens are visible at a glance. Hover a token for its id and position.
+  </p>
+  <form hx-post="/tokenizer/encode" hx-target="#tokout" hx-trigger="submit">
+    <label class="flabel" for="toktext">text to tokenize</label>
+    <textarea id="toktext" name="text" rows="3">{{.Text}}</textarea>
+    <div style="margin-top:10px"><button type="submit">Tokenize</button></div>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>Segmentation</h2>
+  <div class="meta" style="margin-bottom:12px">
+    <span>each row is one tokenizer{{help "tokenizer"}}</span>
+    <span>bytes / token = compression{{help "bytes-per-token"}}</span>
+    <span>vocab = number of distinct ids{{help "vocab"}}</span>
+    <span>row 1 is this model's{{help "tok-trained"}}</span>
+  </div>
+  <div id="tokout" hx-post="/tokenizer/encode" hx-trigger="load" hx-target="this">
+    <p class="muted">loading…</p>
+  </div>
+  <div class="note-box">
+    Things worth trying:
+    <ul style="margin:8px 0 0 18px;padding:0">
+      <li>A rare or invented word — watch BPE{{help "tok-bpe"}} fall back to smaller pieces while common words stay whole.</li>
+      <li>A number like <code>1234567</code> — digits usually stay separate, which is what lets the model generalise to numbers it has never seen.</li>
+      <li>The same word with and without a leading space — they are <em>different tokens</em>, and correctly so: a word starting a line really is a different thing from one mid-sentence.</li>
+      <li>Text in another language — with a corpus-trained tokenizer, compression collapses towards one token per byte{{help "tok-byte"}}.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Benchmark{{help "tok-bench"}}</h2>
+  <p class="muted">
+    The explorer above answers "how does <em>this text</em> get split?". This answers
+    the other question: across a whole corpus, which tokenizer compresses best, how
+    fast is it, and what does its vocabulary cost in parameters. Each BPE variant is
+    trained from scratch, so the larger merge counts take a few seconds each.
+  </p>
+
+  {{if .Corpora}}
+  <form hx-post="/tokenizer/bench" hx-target="#benchpanel" hx-trigger="submit">
+    <div class="controls">
+      <div>
+        <label for="benchcorpus">corpus{{help "corpus"}}</label>
+        <select id="benchcorpus" name="corpus">
+          {{range .Corpora}}<option value="{{.}}">{{.}}</option>{{end}}
+        </select>
+      </div>
+      <div>
+        <label for="benchmerges">BPE merge counts{{help "merges"}}</label>
+        <input type="text" id="benchmerges" name="merges" value="256,512,1024,2048">
+      </div>
+      <div>
+        <label for="wordvocab">word vocabulary{{help "word-vocab"}}</label>
+        <input type="number" id="wordvocab" name="wordvocab" value="4096" step="1" min="0">
+      </div>
+      <div>
+        <label for="embed">embedding width{{help "embd"}}</label>
+        <input type="number" id="embed" name="embed" value="128" step="1" min="0">
+      </div>
+    </div>
+    <button type="submit">Run benchmark</button>
+  </form>
+  {{else}}
+  <div class="note-box">
+    <strong>No corpora yet.</strong> Fetch or generate one on the
+    <a href="/corpus">Corpora</a> page first.
+  </div>
+  {{end}}
+
+  <div id="benchpanel" style="margin-top:14px">
+    {{raw .BenchPanelHTML}}
+  </div>
+</div>
+
+{{template "foot"}}

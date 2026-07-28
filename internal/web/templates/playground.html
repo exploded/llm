@@ -1,0 +1,79 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Playground{{help "prompt"}}</h2>
+  <p class="muted">
+    The model completes text; it does not answer questions. Give it something to
+    continue rather than something to respond to — that is what a base language
+    model does. (The <a href="/chat">Chat</a> page uses a fine-tuned model that has
+    learned turn-taking{{help "chat"}}.)
+  </p>
+  {{if not .HasModel}}
+  <div class="note-box">
+    <strong>No model yet.</strong> Configure and start one on the
+    <a href="/run">New run</a> page. You can generate from it the moment training
+    begins — the output will be noise at first, which is worth seeing.
+  </div>
+  {{end}}
+  <form hx-post="/playground/generate" hx-target="#genout" hx-trigger="submit">
+    <label class="flabel" for="prompt">prompt{{help "prompt"}}</label>
+    <textarea id="prompt" name="prompt" rows="3" placeholder="Once upon a time">First Citizen:
+</textarea>
+
+    <div class="controls">
+      <div>
+        <label for="temperature">temperature{{help "temperature"}}</label>
+        <input type="number" id="temperature" name="temperature" value="0.8" step="0.05" min="0" max="2">
+      </div>
+      <div>
+        <label for="topk">top-k{{help "topk"}}</label>
+        <input type="number" id="topk" name="topk" value="40" step="1" min="0">
+      </div>
+      <div>
+        <label for="topp">top-p{{help "topp"}}</label>
+        <input type="number" id="topp" name="topp" value="0.95" step="0.01" min="0" max="1">
+      </div>
+      <div>
+        <label for="repeat">repeat penalty{{help "repeat"}}</label>
+        <input type="number" id="repeat" name="repeat" value="1.0" step="0.05" min="1" max="2">
+      </div>
+      <div>
+        <label for="max">max tokens{{help "maxtokens"}}</label>
+        <input type="number" id="max" name="max" value="300" step="1" min="0" max="2000">
+      </div>
+      <div>
+        <label for="seed">seed{{help "seed"}}</label>
+        <input type="number" id="seed" name="seed" value="1" step="1">
+      </div>
+    </div>
+
+    <button type="submit">Generate</button>
+    <span id="spin" class="muted" style="visibility:hidden;margin-left:10px">generating…</span>
+  </form>
+</div>
+
+<div class="panel">
+  <h2>Output</h2>
+  <div id="genout" class="out"><span class="muted">Output streams in token by token as it is generated.</span></div>
+  <div class="note-box">
+    Each control has a <b>?</b> explaining what it does. What is worth actually
+    doing with them — leave the <b>seed</b> fixed for all of these, so the only
+    thing changing is the knob:
+    <ul style="margin:8px 0 0 18px;padding:0">
+      <li><b>Temperature 0</b>, then generate twice. Identical output, and usually a
+        loop — this is the model's single most likely continuation at every step,
+        with no sampling at all.</li>
+      <li><b>Temperature 1.5.</b> Watch where coherence breaks. That point is a
+        measure of how much the model actually knows: a stronger model survives a
+        higher temperature.</li>
+      <li><b>Top-k 1 versus top-p 0.1.</b> Both are aggressive filters, but only
+        top-p widens where the model is genuinely uncertain.</li>
+      <li><b>Repeat penalty 1.0.</b> If the output immediately starts looping, the
+        model has not trained long enough — the penalty was hiding it.</li>
+      <li>The same prompt with and without a trailing newline. Different tokens,
+        different continuation.</li>
+    </ul>
+  </div>
+</div>
+
+{{template "foot"}}

@@ -1,0 +1,180 @@
+{{template "head" .}}
+
+<div sse-connect="/events"></div>
+
+<div class="panel">
+  <h2>New run{{help "run-start"}}{{help "run-replaces"}}</h2>
+  <div id="runstatus" sse-swap="runstatus" hx-get="/run/status" hx-trigger="load" hx-target="this">
+    <p class="muted">loading…</p>
+  </div>
+  {{if not .CanRun}}
+  <div class="note-box">
+    <strong>This dashboard cannot start runs.</strong> It is attached to a run that
+    was started elsewhere, so replacing the model would pull it out from under
+    whoever is watching. Start the server with <code>go run ./cmd/serve</code>, or
+    from <code>serve.bat</code>, to configure runs here.
+  </div>
+  {{end}}
+</div>
+
+{{if .CanRun}}
+<form hx-post="/run/start" hx-target="#runstatus" hx-trigger="submit">
+
+<div class="panel">
+  <h2>Data and tokenizer</h2>
+  <div class="controls">
+    <div>
+      <label for="corpus">corpus{{help "corpus"}}</label>
+      {{if .Corpora}}
+      <select id="corpus" name="corpus">
+        {{$sel := .Spec.Corpus}}
+        {{range .Corpora}}<option value="{{.}}" {{if eq . $sel}}selected{{end}}>{{.}}</option>{{end}}
+      </select>
+      {{else}}
+      <p class="error" style="font-size:13px;margin:0">
+        No corpora found. Fetch or generate one on the
+        <a href="/corpus">Corpora</a> page.
+      </p>
+      {{end}}
+    </div>
+    <div>
+      <label for="tokenizer">tokenizer{{help "tokenizer"}}</label>
+      <select id="tokenizer" name="tokenizer">
+        {{$t := .Spec.Tokenizer}}
+        <option value="char" {{if eq $t "char"}}selected{{end}}>char</option>
+        <option value="bpe"  {{if eq $t "bpe"}}selected{{end}}>bpe</option>
+        <option value="byte" {{if eq $t "byte"}}selected{{end}}>byte</option>
+        <option value="word" {{if eq $t "word"}}selected{{end}}>word</option>
+      </select>
+    </div>
+    <div>
+      <label for="merges">bpe merges{{help "merges"}}</label>
+      <input type="number" id="merges" name="merges" value="{{.Spec.Merges}}" min="1" max="{{index .Limits "merges"}}" step="1">
+    </div>
+    <div>
+      <label for="wordvocab">word vocab{{help "word-vocab"}}</label>
+      <input type="number" id="wordvocab" name="wordvocab" value="{{.Spec.WordVocab}}" min="1" step="1">
+    </div>
+    <div>
+      <label>pre-tokenize{{help "pretok"}}</label>
+      <label class="check"><input type="checkbox" name="pretok" value="1" {{if .Spec.PreTokenize}}checked{{end}}> on word boundaries</label>
+    </div>
+  </div>
+  <p class="muted" style="font-size:12.5px;margin:4px 0 0">
+    <b>bpe merges</b> applies only to the bpe tokenizer, <b>word vocab</b> only to word.
+    Both are ignored otherwise.
+  </p>
+</div>
+
+<div class="panel">
+  <h2>Model{{help "model"}}</h2>
+  <div class="controls">
+    <div>
+      <label for="layers">layers{{help "layers"}}</label>
+      <input type="number" id="layers" name="layers" value="{{.Spec.NLayer}}" min="1" max="{{index .Limits "layers"}}" step="1">
+    </div>
+    <div>
+      <label for="heads">heads{{help "heads"}}</label>
+      <input type="number" id="heads" name="heads" value="{{.Spec.NHead}}" min="1" max="{{index .Limits "heads"}}" step="1">
+    </div>
+    <div>
+      <label for="embd">embedding width{{help "embd"}}</label>
+      <input type="number" id="embd" name="embd" value="{{.Spec.NEmbd}}" min="1" max="{{index .Limits "embd"}}" step="1">
+    </div>
+    <div>
+      <label for="context">context{{help "context"}}</label>
+      <input type="number" id="context" name="context" value="{{.Spec.Context}}" min="2" max="{{index .Limits "context"}}" step="1">
+    </div>
+    <div>
+      <label for="dropout">dropout{{help "dropout"}}</label>
+      <input type="number" id="dropout" name="dropout" value="{{.Spec.Dropout}}" min="0" max="0.9" step="0.05">
+    </div>
+    <div>
+      <label for="norm">normalisation{{help "norm"}}</label>
+      <select id="norm" name="norm">
+        {{$n := .Spec.Norm}}
+        <option value="rms"   {{if eq $n "rms"}}selected{{end}}>rms</option>
+        <option value="layer" {{if eq $n "layer"}}selected{{end}}>layer</option>
+      </select>
+    </div>
+    <div>
+      <label for="activation">activation{{help "activation"}}</label>
+      <select id="activation" name="activation">
+        {{$a := .Spec.Activation}}
+        <option value="gelu" {{if eq $a "gelu"}}selected{{end}}>gelu</option>
+        <option value="silu" {{if eq $a "silu"}}selected{{end}}>silu</option>
+      </select>
+    </div>
+    <div>
+      <label>weight tying{{help "tie"}}</label>
+      <label class="check"><input type="checkbox" name="tie" value="1" {{if .Spec.TieWeights}}checked{{end}}> share embedding and output</label>
+    </div>
+  </div>
+  <p class="muted" style="font-size:12.5px;margin:4px 0 0">
+    Embedding width must divide evenly by the number of heads, or the heads cannot
+    be equal size — the form will tell you the nearest values that work.
+  </p>
+</div>
+
+<div class="panel">
+  <h2>Training</h2>
+  <div class="controls">
+    <div>
+      <label for="steps">steps{{help "step"}}</label>
+      <input type="number" id="steps" name="steps" value="{{.Spec.Steps}}" min="0" max="{{index .Limits "steps"}}" step="1">
+    </div>
+    <div>
+      <label for="batch">batch size{{help "batch"}}</label>
+      <input type="number" id="batch" name="batch" value="{{.Spec.Batch}}" min="1" max="{{index .Limits "batch"}}" step="1">
+    </div>
+    <div>
+      <label for="lr">peak learning rate{{help "lr"}}</label>
+      <input type="text" id="lr" name="lr" value="{{.Spec.LR}}">
+    </div>
+    <div>
+      <label for="wd">weight decay{{help "weight-decay"}}</label>
+      <input type="text" id="wd" name="wd" value="{{.Spec.WeightDecay}}">
+    </div>
+    <div>
+      <label for="evalevery">evaluate every{{help "eval-every"}}</label>
+      <input type="number" id="evalevery" name="evalevery" value="{{.Spec.EvalEvery}}" min="0" step="1">
+    </div>
+    <div>
+      <label for="sampleevery">sample every{{help "sample-every"}}</label>
+      <input type="number" id="sampleevery" name="sampleevery" value="{{.Spec.SampleEvery}}" min="0" step="1">
+    </div>
+    <div>
+      <label for="seed">seed{{help "seed"}}</label>
+      <input type="number" id="seed" name="seed" value="{{.Spec.Seed}}" min="0" step="1">
+    </div>
+  </div>
+
+  <div style="margin-top:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <button type="submit">Start run</button>
+    <button type="button" class="ghost" hx-post="/run/stop" hx-target="#runstatus">Stop</button>
+    <span class="muted" style="font-size:13px">
+      then watch it on <a href="/">Training</a>
+    </span>
+  </div>
+
+  <div class="note-box">
+    Starting replaces the current model and clears the chart{{help "run-replaces"}}. Some things
+    worth running back to back, changing one at a time:
+    <ul style="margin:8px 0 0 18px;padding:0">
+      <li><b>char against bpe</b>, everything else fixed. Per-token loss will look
+        worse for bpe and bits/byte will look better — that disagreement is the
+        whole reason bits/byte is the headline number.</li>
+      <li><b>Learning rate 3e-4 against 3e-3.</b> One trains, the other diverges;
+        the gradient norm spikes before the loss does.</li>
+      <li><b>Context 32 against 256.</b> Watch the samples, not the loss — short
+        context loses the thread of a sentence in a way the number does not show.</li>
+      <li><b>Dropout 0 with few steps.</b> Training loss keeps falling while
+        validation loss turns back up. That gap is overfitting, live.</li>
+    </ul>
+  </div>
+</div>
+
+</form>
+{{end}}
+
+{{template "foot"}}

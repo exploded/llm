@@ -1,0 +1,68 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Corpora{{help "corpus"}}</h2>
+  <p class="muted">
+    Everything the project can train on, in one place. A tick means the file is on
+    disk and selectable on the <a href="/run">New run</a> page; anything else needs
+    downloading or generating first. Files land in <code>{{.Dir}}/</code> and every
+    one of them is recorded in the manifest with its size and content hash, so a
+    surprising result can always be traced back to the exact data that produced
+    it{{help "fingerprint"}}.
+  </p>
+
+  <div id="corpuspanel">
+    {{raw .TableHTML}}
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Which one to start with</h2>
+  <div class="note-box">
+    <ul style="margin:0 0 0 18px;padding:0">
+      <li><b>shakespeare</b> is the baseline. Published char-level results exist for
+        it, so the bits-per-byte figure you get has an external number to be checked
+        against — which none of the others do.</li>
+      <li><b>The synthetic tasks</b> have a definite right answer, so you can measure
+        "94% of sums exactly correct" instead of squinting at a loss curve. They also
+        train in seconds{{help "synthetic"}}.</li>
+      <li><b>copy</b> then <b>reverse</b> is the fastest way to tell whether attention
+        works at all. Copy alone is not enough: it can be solved by a fixed positional
+        offset, and reverse cannot, so a model that scores well on copy and badly on
+        reverse has learned something much narrower than it appears.</li>
+      <li><b>induction</b> probes the specific mechanism behind in-context learning.
+        It appears abruptly during training rather than gradually, so its accuracy is
+        a far sharper instrument than loss for spotting the moment it forms.</li>
+      <li><b>modadd</b> is the grokking task. Expect validation accuracy to sit at
+        chance long after the training loss has flattened, and then jump. Give it
+        many more steps than feels reasonable{{help "grokking"}}.</li>
+    </ul>
+  </div>
+</div>
+
+{{if .Records}}
+<div class="panel">
+  <h2>Manifest</h2>
+  <p class="muted">
+    Append-only, newest first. Deleting a corpus does not remove its line: this is
+    the record that lets an old result be traced to the data behind it, and editing
+    it to match the current directory would destroy exactly that.
+  </p>
+  <table class="dtable">
+    <thead><tr><th>when</th><th>corpus</th><th class="num">size</th><th>fingerprint</th><th>origin</th></tr></thead>
+    <tbody>
+      {{range .Records}}
+      <tr>
+        <td class="small">{{.When.Local.Format "2006-01-02 15:04"}}</td>
+        <td>{{.Name}}</td>
+        <td class="num">{{humanBytes .Bytes}}</td>
+        <td class="small"><code>{{.Fingerprint}}</code></td>
+        <td class="small muted">{{.Origin}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
+
+{{template "foot"}}

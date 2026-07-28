@@ -1,0 +1,89 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Tokenizer study{{help "study"}}</h2>
+  <p class="muted">
+    Trains one model per tokenizer under <b>matched compute</b> and ranks them by
+    bits per byte. This is the question the tokenizer benchmark cannot answer:
+    compression is a property of the tokenizer alone, and a scheme can compress
+    well while still producing a sequence that is hard to predict. Telling those
+    apart needs a training run each.
+  </p>
+
+  {{if .CanRun}}
+  {{if .Corpora}}
+  <form hx-post="/study/start" hx-target="#studypanel" hx-trigger="submit">
+    <div class="controls">
+      <div>
+        <label for="corpus">corpus{{help "corpus"}}</label>
+        <select id="corpus" name="corpus">
+          {{$sel := .Spec.Corpus}}
+          {{range .Corpora}}<option value="{{.}}" {{if eq . $sel}}selected{{end}}>{{.}}</option>{{end}}
+        </select>
+      </div>
+      <div>
+        <label for="budget">tokens per variant{{help "matched-compute"}}</label>
+        <input type="number" id="budget" name="budget" value="{{.Spec.Budget}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="batch">batch{{help "batch"}}</label>
+        <input type="number" id="batch" name="batch" value="{{.Spec.Batch}}" step="1" min="1">
+      </div>
+      <div>
+        <label for="context">context{{help "context"}}</label>
+        <input type="number" id="context" name="context" value="{{.Spec.Context}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="layers">layers{{help "layers"}}</label>
+        <input type="number" id="layers" name="layers" value="{{.Spec.NLayer}}" step="1" min="1">
+      </div>
+      <div>
+        <label for="embd">width{{help "embd"}}</label>
+        <input type="number" id="embd" name="embd" value="{{.Spec.NEmbd}}" step="1" min="4">
+      </div>
+      <div>
+        <label for="lr">learning rate{{help "lr"}}</label>
+        <input type="number" id="lr" name="lr" value="{{.Spec.LR}}" step="0.0001" min="0">
+      </div>
+      <div>
+        <label for="seed">seed{{help "seed"}}</label>
+        <input type="number" id="seed" name="seed" value="{{.Spec.Seed}}" step="1">
+      </div>
+    </div>
+
+    <label class="flabel">variants</label>
+    <div class="checkrow">
+      {{range .Variants}}
+      <label class="inline"><input type="checkbox" name="variant" value="{{.}}" checked> {{.}}</label>
+      {{end}}
+    </div>
+    <p class="muted small">
+      Every ticked variant is a full training run. Seven of them at the default
+      budget takes a while on a CPU — untick some to get an answer sooner, and note
+      that the last two differ only in pre-tokenization, which makes them the one
+      pair whose difference is attributable to a single setting.
+    </p>
+
+    <button type="submit">Run the study</button>
+  </form>
+  {{else}}
+  <div class="note-box">
+    <strong>No corpora yet.</strong> Fetch or generate one on the
+    <a href="/corpus">Corpora</a> page first.
+  </div>
+  {{end}}
+  {{else}}
+  <div class="note-box">
+    This dashboard is attached to a run started elsewhere, so it cannot start a study.
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <h2>Results</h2>
+  <div id="studypanel">
+    {{raw .PanelHTML}}
+  </div>
+</div>
+
+{{template "foot"}}

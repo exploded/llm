@@ -1,0 +1,76 @@
+{{template "head" .}}
+
+<div sse-connect="/events"></div>
+
+<div class="panel">
+  <h2>Run{{help "run-start"}}</h2>
+  <div id="runstatus" sse-swap="runstatus" hx-get="/run/status" hx-trigger="load" hx-target="this">
+    <p class="muted">loading…</p>
+  </div>
+  {{if not .HasModel}}
+  <div class="note-box">
+    Nothing has been trained yet. Configure one on the <a href="/run">New run</a> page
+    and the metrics, loss curve and samples below will fill in as it trains.
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <h2>Metrics <span id="conn" class="badge">connecting…</span></h2>
+  <div class="stats" sse-swap="metrics" hx-get="/metrics" hx-trigger="load" hx-target="this">
+    <p class="muted">waiting for the first step…</p>
+  </div>
+  <div class="note-box">
+    Every label above has a <b>?</b> — hover, tap or tab to it for what the number
+    means and whether it is worth watching. Live updates pause while one is open, so
+    nothing disappears mid-sentence.
+    <br><br>
+    If you read only two: <strong>bits / byte</strong> is the headline figure and the
+    only one comparable across tokenizers, and <strong>grad norm</strong> is the
+    earliest warning that a run is about to diverge.
+    <br><br>
+    New to all of this? The <a href="/guide">Guide</a> collects every explanation on
+    one page, in reading order.
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Loss{{help "curve"}}</h2>
+  <div sse-swap="curve" hx-get="/curve" hx-trigger="load" hx-target="this">
+    <p class="muted">waiting for the first steps…</p>
+  </div>
+  <div class="meta" style="margin-top:8px">
+    <span>solid = training batches{{help "train-loss"}}</span>
+    <span>dashed = held-out text{{help "val-loss"}}</span>
+    <span>y axis is logarithmic{{help "curve-log"}}</span>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Samples{{help "samples"}}</h2>
+  <div sse-swap="samples" hx-get="/samples" hx-trigger="load" hx-target="this">
+    <p class="muted">loading…</p>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Model{{help "model"}}</h2>
+  <div class="meta" style="margin-bottom:10px">
+    <span>layers{{help "layers"}}</span>
+    <span>heads{{help "heads"}}</span>
+    <span>embd{{help "embd"}}</span>
+    <span>context{{help "context"}}</span>
+    <span>vocab{{help "vocab"}}</span>
+    <span>weight tying{{help "tie"}}</span>
+    <span>normalisation{{help "norm"}}</span>
+    <span>activation{{help "activation"}}</span>
+    <span>dropout{{help "dropout"}}</span>
+  </div>
+  {{if .HasModel}}
+  <pre class="muted">{{.Model}}</pre>
+  {{else}}
+  <p class="muted">No model built yet.</p>
+  {{end}}
+</div>
+
+{{template "foot"}}

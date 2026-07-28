@@ -1,0 +1,140 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Chat{{help "chat"}}</h2>
+  {{if .ChatReady}}
+  <p class="muted">
+    This model was fine-tuned{{help "chat"}} on a synthetic dialogue corpus over a
+    small closed world — a handful of animals and their colour, size, home, food and
+    sound. Ask about those and it should answer and <em>stop</em>{{help "chat-stop"}}.
+    Ask about anything else and it will confabulate, which is exactly what a model
+    with no knowledge of a topic does.
+  </p>
+  {{else}}
+  <div class="note-box">
+    <strong>No chat model loaded.</strong> This page needs a model fine-tuned with
+    the chat special tokens — build one below, or load a saved one from the
+    <a href="/checkpoints">Checkpoints</a> page.
+    A base model does <em>completion</em>, not conversation: given "What is 2+2?" it
+    continues with more questions, because that is what its training text looks
+    like. Turn-taking comes from the supervised fine-tuning stage, not from
+    pretraining.{{help "chat"}}
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <h2>Build a chat model{{help "sft"}}</h2>
+  <p class="muted">
+    Runs both stages: <b>pretrain</b> on the dialogue text so the model learns the
+    words, then <b>supervised fine-tuning</b> on rendered conversations with the
+    loss masked to assistant turns only{{help "sft-mask"}}. Fine-tuning from random
+    weights would ask it to learn English and turn-taking at once, and at this scale
+    it learns neither.
+  </p>
+
+  {{if .CanRun}}
+  <form hx-post="/chat/train" hx-target="#sftpanel" hx-trigger="submit">
+    <div class="controls">
+      <div>
+        <label for="conversations">conversations{{help "sft-corpus"}}</label>
+        <input type="number" id="conversations" name="conversations" value="{{.SFT.Conversations}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="pretrainsteps">pretrain steps{{help "sft-stage1"}}</label>
+        <input type="number" id="pretrainsteps" name="pretrainsteps" value="{{.SFT.PretrainSteps}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="steps">fine-tune steps{{help "sft-stage2"}}</label>
+        <input type="number" id="steps" name="steps" value="{{.SFT.SFTSteps}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="merges">BPE merges{{help "merges"}}</label>
+        <input type="number" id="merges" name="merges" value="{{.SFT.Merges}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="layers">layers{{help "layers"}}</label>
+        <input type="number" id="layers" name="layers" value="{{.SFT.NLayer}}" step="1" min="1">
+      </div>
+      <div>
+        <label for="heads">heads{{help "heads"}}</label>
+        <input type="number" id="heads" name="heads" value="{{.SFT.NHead}}" step="1" min="1">
+      </div>
+      <div>
+        <label for="embd">width{{help "embd"}}</label>
+        <input type="number" id="embd" name="embd" value="{{.SFT.NEmbd}}" step="1" min="4">
+      </div>
+      <div>
+        <label for="context">context{{help "context"}}</label>
+        <input type="number" id="context" name="context" value="{{.SFT.Context}}" step="1" min="0">
+      </div>
+      <div>
+        <label for="pretrainlr">pretrain LR{{help "lr"}}</label>
+        <input type="number" id="pretrainlr" name="pretrainlr" value="{{.SFT.PretrainLR}}" step="0.0001" min="0">
+      </div>
+      <div>
+        <label for="lr">fine-tune LR{{help "sft-lr"}}</label>
+        <input type="number" id="lr" name="lr" value="{{.SFT.SFTLR}}" step="0.00005" min="0">
+      </div>
+      <div>
+        <label for="sftseed">seed{{help "seed"}}</label>
+        <input type="number" id="sftseed" name="seed" value="{{.SFT.Seed}}" step="1">
+      </div>
+      <div>
+        <label for="save">save as{{help "checkpoint"}}</label>
+        <input type="text" id="save" name="save" value="chat.ckpt" placeholder="leave blank to not save">
+      </div>
+    </div>
+    <button type="submit">Train a chat model</button>
+    <span class="muted small" style="margin-left:10px">Replaces the current model.</span>
+  </form>
+  {{else}}
+  <div class="note-box">
+    This dashboard is attached to a run started elsewhere, so it cannot fine-tune.
+  </div>
+  {{end}}
+
+  <div id="sftpanel" style="margin-top:14px">
+    {{raw .SFTPanelHTML}}
+  </div>
+</div>
+
+{{if .ChatReady}}
+<div class="panel">
+  <h2>Conversation</h2>
+  <div id="log" style="min-height:200px;max-height:460px;overflow-y:auto;display:flex;flex-direction:column">
+    <span class="muted">Try: <em>what colour is the cat?</em></span>
+  </div>
+  <form hx-post="/chat/send" hx-target="#log" hx-trigger="submit" style="margin-top:14px">
+    <label class="flabel" for="msg">your message{{help "prompt"}}</label>
+    <input type="text" id="msg" name="message" placeholder="what colour is the cat?" autocomplete="off">
+    <input type="hidden" name="history" id="history" value="">
+    <div style="margin-top:10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <button type="submit">Send</button>
+      <span class="flabel" style="margin-bottom:0;display:flex;align-items:center">
+        temperature{{help "chat-temperature"}}
+      </span>
+      <input type="number" name="temperature" value="0.3" step="0.05" min="0" max="2"
+             style="width:80px;display:inline-block">
+      <span class="flabel" style="margin-bottom:0;display:flex;align-items:center">
+        stops at end-of-turn{{help "chat-stop"}}
+      </span>
+    </div>
+  </form>
+  <div class="note-box">
+    Worth trying:
+    <ul style="margin:8px 0 0 18px;padding:0">
+      <li>A question inside the model's world — <em>what does the cow eat?</em> — then
+        the same question about an animal it never saw. The second answer is just as
+        confident and entirely invented.</li>
+      <li>Raise the temperature to 1.2 and ask the same factual question repeatedly.
+        The answer starts drifting, which is why it defaults low here{{help "chat-temperature"}}.</li>
+      <li>Several turns in a row, until the conversation exceeds the context length.
+        The earliest turns fall out of the window and the model simply stops knowing
+        they happened{{help "context"}}.</li>
+    </ul>
+  </div>
+</div>
+{{end}}
+
+{{template "foot"}}

@@ -1,0 +1,67 @@
+{{template "head" .}}
+
+<div class="panel">
+  <h2>Save the current model{{help "checkpoint"}}</h2>
+  {{if .HasModel}}
+  <p class="muted">
+    Writes two files to <code>{{.Dir}}/</code>: the weights, and the tokenizer that
+    produced their token ids. They are only meaningful together — a model loaded
+    with the wrong tokenizer produces fluent-looking nonsense rather than an
+    error{{help "ckpt-tokenizer"}} — so they are written and deleted as a pair.
+  </p>
+  <form hx-post="/checkpoints/save" hx-target="#ckptpanel" hx-trigger="submit">
+    <div class="controls">
+      <div>
+        <label for="ckptname">file name</label>
+        <input type="text" id="ckptname" name="name" value="{{.Suggested}}" placeholder="shakespeare-char">
+      </div>
+      <div style="align-self:end">
+        <button type="submit">Save checkpoint</button>
+      </div>
+    </div>
+  </form>
+  <p class="muted small">
+    Saving during a run is allowed. The trainer is mutating the weights as they are
+    written, so the file is a smear across a step or two rather than a clean
+    snapshot — at this scale indistinguishable from a checkpoint taken a step
+    earlier, and much better than being unable to save until training ends.
+  </p>
+  {{else}}
+  <div class="note-box">
+    <strong>No model yet.</strong> Configure and start one on the
+    <a href="/run">New run</a> page, or load a saved checkpoint below.
+  </div>
+  {{end}}
+</div>
+
+<div class="panel">
+  <h2>Saved checkpoints</h2>
+  <div id="ckptpanel">
+    {{raw .TableHTML}}
+  </div>
+</div>
+
+<div class="panel">
+  <h2>What the numbers mean</h2>
+  <div class="note-box">
+    <ul style="margin:0 0 0 18px;padding:0">
+      <li><b>Bits per byte</b> is the figure to compare models by{{help "bits-byte"}}. It
+        divides by bytes of source text rather than by tokens, which removes the
+        tokenizer from the denominator entirely — so it means the same thing for a
+        char model and a BPE one. It also has a direct reading: the size, in bits per
+        byte, to which the model could compress the text.</li>
+      <li><b>Perplexity</b> is reported because it would mislead you. It divides by
+        tokens, so a tokenizer with larger tokens scores worse while being better.
+        Two models with different tokenizers cannot be ranked by it.</li>
+      <li><b>Evaluating against a different corpus</b> than the one a model trained on
+        is a legitimate thing to do — it measures transfer rather than fit — but they
+        are different claims. A fingerprint mismatch is reported rather than
+        blocked{{help "fingerprint"}}.</li>
+      <li><b>Load</b> makes a checkpoint the live model, so the
+        <a href="/playground">Playground</a> and <a href="/chat">Chat</a> pages use it.
+        That is what makes a model outlive the process that trained it.</li>
+    </ul>
+  </div>
+</div>
+
+{{template "foot"}}

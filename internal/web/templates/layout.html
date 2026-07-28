@@ -1,0 +1,498 @@
+{{define "head"}}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} — toy LLM</title>
+<!--
+  HTMX is vendored inline rather than loaded from a CDN.
+
+  The project's rule is zero external dependencies, and that has to include what
+  the page pulls at runtime, not just what go.mod lists. A CDN script tag would
+  mean the dashboard silently stops working offline and that a third party can
+  change what runs in the browser.
+
+  What follows is a deliberately minimal implementation of the HTMX behaviours
+  this dashboard actually uses — hx-post/hx-get with a target, hx-vals,
+  hx-include, hx-confirm, hx-trigger on load with an optional delay, and SSE
+  swapping. It is a couple of hundred lines because we only need the parts we use.
+-->
+<script>
+(() => {
+  // --- what to send ---
+  //
+  // Assembled explicitly rather than by grabbing the nearest form. The per-row
+  // buttons in the corpora and checkpoints tables are not inside a form at all —
+  // a table of rows each with its own fields cannot be one form without every
+  // button submitting every row — so they carry their arguments in hx-vals and
+  // point at their own fields with hx-include.
+  function bodyFor(el) {
+    const fd = new FormData();
+    const form = el.closest('form');
+    if (form) for (const [k, v] of new FormData(form)) fd.append(k, v);
+
+    // hx-include names either the fields themselves or a container of them, and
+    // both spellings appear here: a bare <select> for the evaluation corpus, and
+    // a <div> of number inputs for the synthetic generator options.
+    const inc = el.getAttribute('hx-include');
+    if (inc) {
+      document.querySelectorAll(inc).forEach(n => {
+        if (n.name) fd.set(n.name, n.value);
+        n.querySelectorAll('[name]').forEach(f => {
+          if (f.type === 'checkbox' || f.type === 'radio') { if (f.checked) fd.append(f.name, f.value); }
+          else fd.set(f.name, f.value);
+        });
+      });
+    }
+
+    // hx-vals is the row's identity — which corpus, which checkpoint — so it is
+    // applied last and overwrites anything of the same name picked up above.
+    const vals = el.getAttribute('hx-vals');
+    if (vals) {
+      try {
+        const o = JSON.parse(vals);
+        for (const k in o) fd.set(k, o[k]);
+      } catch (e) {
+        console.error('bad hx-vals', vals, e);
+      }
+    }
+    return fd;
+  }
+
+  // --- minimal hx-post / hx-get with hx-target and hx-swap ---
+  async function issue(el, method) {
+    const url = el.getAttribute('hx-post') || el.getAttribute('hx-get');
+    if (!url) return;
+
+    // Deleting a corpus or a checkpoint destroys hours of work and cannot be
+    // undone, so those buttons ask first.
+    const confirmMsg = el.getAttribute('hx-confirm');
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
+
+    const targetSel = el.getAttribute('hx-target');
+    // "this" is HTMX's word for the issuing element, not a CSS selector — passing
+    // it to querySelector matches nothing and the swap then fails silently inside
+    // the promise. Every panel that loads itself uses hx-target="this".
+    const target = (!targetSel || targetSel === 'this') ? el : document.querySelector(targetSel);
+    if (!target) return;
+    const indicator = el.getAttribute('hx-indicator');
+    const ind = indicator ? document.querySelector(indicator) : null;
+    if (ind) ind.style.visibility = 'visible';
+
+    let opts = { method };
+    if (method === 'POST') opts.body = bodyFor(el);
+    // A live region is painted by two things: this fetch, fired once on load, and
+    // the SSE stream. Appending chunks straight into the element let an SSE swap
+    // land in the middle of the fetch, leaving the panel holding both renderings
+    // at once — the samples list showed every sample twice.
+    //
+    // So a live target is buffered and assigned in one go, and skipped entirely
+    // if a swap arrived while the fetch was in flight, since that swap is by
+    // definition the fresher of the two. Everything else still streams, because
+    // for generation the progressive append is the whole point.
+    const live = target.hasAttribute('sse-swap');
+    const seqAtStart = target.__swapSeq || 0;
+
+    try {
+      const resp = await fetch(url, opts);
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      if (!live) target.innerHTML = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = dec.decode(value, { stream: true });
+        if (live) buf += chunk;
+        else target.insertAdjacentHTML('beforeend', chunk);
+      }
+      if (live && (target.__swapSeq || 0) === seqAtStart) target.innerHTML = buf;
+      // Swapped-in markup carries its own hx- attributes and must be wired up, or
+      // it is inert. This is what sustains the polling panels: each response
+      // contains the next poller, so binding the response is the loop. Without
+      // it a background task reported its first state and then appeared to hang
+      // forever.
+      bind(target);
+    } catch (e) {
+      target.innerHTML = '<p class="error">' + e + '</p>';
+    } finally {
+      if (ind) ind.style.visibility = 'hidden';
+    }
+  }
+
+  function bind(root) {
+    // querySelectorAll only descends, so an element that is itself a trigger —
+    // which every swapped-in polling banner is — has to be considered separately.
+    const els = [...root.querySelectorAll('[hx-post],[hx-get]')];
+    if (root.matches && root.matches('[hx-post],[hx-get]')) els.unshift(root);
+
+    els.forEach(el => {
+      if (el.__bound) return;
+      el.__bound = true;
+      const method = el.hasAttribute('hx-post') ? 'POST' : 'GET';
+      // A form defaults to submit, not click. Defaulting to click bound the
+      // handler to the form element, so clicking any field posted the form while
+      // the actual submit button fell through to a native submission that
+      // navigated away — and the page looked like it had simply ignored the
+      // button. Getting the default right means a form cannot be wired up wrongly
+      // by forgetting an attribute.
+      const isForm = el.tagName === 'FORM';
+      const trigger = el.getAttribute('hx-trigger') || (isForm ? 'submit' : 'click');
+
+      // "load delay:500ms" is how a panel asks to be polled: it fires once, and
+      // the response contains the next request. The delay is what sets the poll
+      // interval, so it has to be honoured rather than ignored — without it the
+      // panel would re-request as fast as the network allows.
+      if (trigger.startsWith('load')) {
+        const m = /delay:\s*(\d+)(ms|s)/.exec(trigger);
+        const ms = m ? (m[2] === 's' ? +m[1] * 1000 : +m[1]) : 0;
+        if (ms) setTimeout(() => issue(el, method), ms);
+        else issue(el, method);
+      } else if (trigger === 'submit') {
+        el.addEventListener('submit', e => { e.preventDefault(); issue(el, method); });
+      } else {
+        el.addEventListener(trigger, e => { e.preventDefault(); issue(el, method); });
+      }
+    });
+  }
+
+  // --- SSE: swap named events into elements declaring sse-swap ---
+
+  // A live region is replaced wholesale on every training step, several times a
+  // second. If a help bubble inside one is open, that swap destroys the element
+  // being read — the explanation disappears mid-sentence, which makes the help
+  // useless exactly when someone is trying to use it.
+  //
+  // So updates are held while a bubble is open and the newest one applied when it
+  // closes. Holding is safe because each event carries the complete current state
+  // rather than a delta: only the last one held is ever worth applying.
+  const pending = new Map();
+  const helpOpen = () => !!document.querySelector('.help:hover, .help:focus, .help:focus-within');
+  function flushPending() {
+    if (helpOpen() || pending.size === 0) return;
+    pending.forEach((html, el) => { el.innerHTML = html; });
+    pending.clear();
+  }
+
+  function connectSSE() {
+    const holder = document.querySelector('[sse-connect]');
+    if (!holder) return;
+    const src = new EventSource(holder.getAttribute('sse-connect'));
+    document.querySelectorAll('[sse-swap]').forEach(el => {
+      src.addEventListener(el.getAttribute('sse-swap'), ev => {
+        // Counted whether or not the swap is applied now, so an in-flight
+        // load-fetch knows fresher data exists and stands down.
+        el.__swapSeq = (el.__swapSeq || 0) + 1;
+        if (helpOpen()) { pending.set(el, ev.data); return; }
+        el.innerHTML = ev.data;
+      });
+    });
+    // Moving the pointer or focus away is the common case; the interval is the
+    // backstop for the ways focus can be lost without either firing.
+    document.addEventListener('mouseout', flushPending);
+    document.addEventListener('focusout', flushPending);
+    setInterval(flushPending, 250);
+    src.addEventListener('error', () => {
+      const s = document.getElementById('conn');
+      if (s) { s.textContent = 'disconnected'; s.className = 'badge off'; }
+    });
+    src.addEventListener('open', () => {
+      const s = document.getElementById('conn');
+      if (s) { s.textContent = 'live'; s.className = 'badge on'; }
+    });
+  }
+
+  // --- keep help bubbles inside the window ---
+  //
+  // Which markers sit near an edge depends on the window width and on how the
+  // metric tiles reflow, so it cannot be decided in the markup. The classes are
+  // only a fallback for the case where this never runs; the measurement below is
+  // what actually decides.
+  //
+  // Delegated on document rather than bound per marker, so it keeps working after
+  // a live region is replaced by an SSE swap.
+  function placeBubble(mark) {
+    const b = mark.querySelector('.help-bubble');
+    if (!b) return;
+    mark.classList.remove('rt', 'up');
+    b.style.transform = '';
+    let r = b.getBoundingClientRect();
+    if (!r.width) return; // not actually open; nothing to measure
+
+    // Prefer flipping to the other edge, which keeps the bubble visually tied to
+    // its marker.
+    if (r.right > window.innerWidth - 8) {
+      mark.classList.add('rt');
+      r = b.getBoundingClientRect();
+    }
+    // On a narrow window neither edge fits, so translate it back inside. A
+    // transform is used rather than left/right because it moves the painted box
+    // whichever edge the bubble happens to be anchored to.
+    const shift = r.left < 8 ? 8 - r.left
+                : r.right > window.innerWidth - 8 ? window.innerWidth - 8 - r.right
+                : 0;
+    if (shift) {
+      b.style.transform = 'translateX(' + Math.round(shift) + 'px)';
+      r = b.getBoundingClientRect();
+    }
+    // Open upwards only when the bubble would run off the bottom and there is
+    // genuinely room above it.
+    if (r.bottom > window.innerHeight - 8 && r.height + 20 < mark.getBoundingClientRect().top) {
+      mark.classList.add('up');
+    }
+  }
+  const onHelp = e => { const m = e.target.closest && e.target.closest('.help'); if (m) placeBubble(m); };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    bind(document);
+    connectSSE();
+    document.addEventListener('mouseover', onHelp);
+    document.addEventListener('focusin', onHelp);
+  });
+})();
+</script>
+<style>
+:root {
+  --bg:#0f1115; --panel:#171a21; --edge:#272b35; --text:#e6e8ee; --muted:#8b93a6;
+  --accent:#5b9cf8; --val:#f2a65a; --good:#4ec9a5;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg:#f7f8fa; --panel:#fff; --edge:#e2e5ec; --text:#1a1d24; --muted:#666e80; }
+}
+* { box-sizing:border-box; }
+body {
+  margin:0; background:var(--bg); color:var(--text);
+  font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+header { border-bottom:1px solid var(--edge); padding:14px 22px; display:flex; align-items:center; gap:20px; flex-wrap:wrap; }
+header h1 { font-size:16px; margin:0; font-weight:600; letter-spacing:-.01em; }
+nav { display:flex; gap:4px; }
+nav a { color:var(--muted); text-decoration:none; padding:5px 11px; border-radius:6px; font-size:14px; }
+nav a:hover { background:var(--panel); color:var(--text); }
+nav a.active { background:var(--accent); color:#fff; }
+main { padding:22px; max-width:1200px; margin:0 auto; }
+.panel { background:var(--panel); border:1px solid var(--edge); border-radius:10px; padding:16px; margin-bottom:18px; }
+.panel h2 { margin:0 0 12px; font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); font-weight:600; }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+.stat { background:var(--bg); border:1px solid var(--edge); border-radius:8px; padding:10px 12px; }
+.stat .label { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+.stat .value { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:2px; }
+.stat .note { font-size:11px; color:var(--muted); margin-top:2px; min-height:14px; }
+.curve { width:100%; height:auto; }
+.grid { stroke:var(--edge); stroke-width:1; }
+.axis-line { stroke:var(--edge); stroke-width:1; }
+.axis { fill:var(--muted); font-size:11px; font-family:ui-monospace,monospace; }
+.line-train { fill:none; stroke:var(--accent); stroke-width:1.6; }
+.line-val { fill:none; stroke:var(--val); stroke-width:1.6; stroke-dasharray:4 3; }
+.dot-val { fill:var(--val); }
+pre { white-space:pre-wrap; word-break:break-word; margin:0; font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace; }
+.sample { border-top:1px solid var(--edge); padding:12px 0; }
+.sample:first-child { border-top:none; padding-top:0; }
+.sample-step { font-size:11px; color:var(--muted); margin-bottom:6px; }
+.muted { color:var(--muted); }
+.error { color:#f2666a; }
+.badge { font-size:11px; padding:2px 8px; border-radius:99px; border:1px solid var(--edge); color:var(--muted); }
+.badge.on { color:var(--good); border-color:var(--good); }
+.badge.off { color:#f2666a; border-color:#f2666a; }
+textarea, input[type=text], input[type=number] {
+  width:100%; background:var(--bg); color:var(--text); border:1px solid var(--edge);
+  border-radius:7px; padding:9px 11px; font:14px/1.5 ui-monospace,monospace;
+}
+textarea { resize:vertical; min-height:80px; }
+button {
+  background:var(--accent); color:#fff; border:0; border-radius:7px;
+  padding:9px 18px; font-size:14px; font-weight:500; cursor:pointer;
+}
+button:hover { filter:brightness(1.1); }
+.controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:12px; margin:12px 0; }
+.controls label, .flabel { display:block; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin-bottom:4px; }
+.tokrow { border-top:1px solid var(--edge); padding:14px 0; }
+.tokrow:first-child { border-top:none; padding-top:0; }
+.tokhead { font-size:13px; margin-bottom:8px; }
+.tokens { display:flex; flex-wrap:wrap; gap:2px; font:13px ui-monospace,monospace; }
+.tok { padding:2px 4px; border-radius:3px; border:1px solid; color:#101318; white-space:pre; }
+.meta { display:flex; gap:18px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+.out { min-height:120px; background:var(--bg); border:1px solid var(--edge); border-radius:8px; padding:12px;
+       font:13px/1.6 ui-monospace,monospace; white-space:pre-wrap; word-break:break-word; }
+.prompt-echo { color:var(--muted); }
+.chat-msg { padding:10px 13px; border-radius:9px; margin-bottom:9px; max-width:80%; }
+.chat-user { background:var(--accent); color:#fff; margin-left:auto; }
+.chat-bot { background:var(--bg); border:1px solid var(--edge); }
+.note-box { background:var(--bg); border-left:3px solid var(--accent); padding:10px 14px; margin:12px 0;
+            font-size:13px; color:var(--muted); border-radius:0 6px 6px 0; }
+
+/* ---------------------------------------------------------------------------
+   Help affordance.
+
+   Pure CSS: the bubble is revealed by :hover and :focus, with no JavaScript.
+   The metrics tiles are replaced wholesale by innerHTML on every SSE update, so
+   anything JS-bound would need re-binding after each swap. tabindex makes it
+   work on tap and by keyboard too — on a touch device the first tap focuses and
+   shows the bubble, and tapping elsewhere dismisses it.
+   --------------------------------------------------------------------------- */
+.help {
+  position:relative; display:inline-flex; align-items:center; justify-content:center;
+  width:15px; height:15px; margin-left:5px; flex:none; vertical-align:middle;
+  border:1px solid var(--edge); border-radius:50%; background:transparent;
+  color:var(--muted); font:700 10px/1 ui-sans-serif,system-ui,sans-serif;
+  letter-spacing:0; text-transform:none; cursor:help; user-select:none;
+}
+.help:hover, .help:focus { background:var(--accent); border-color:var(--accent); color:#fff; outline:none; }
+.help-bubble {
+  display:none; position:absolute; top:calc(100% + 9px); left:-10px; z-index:60;
+  width:min(340px,80vw); padding:12px 14px;
+  background:var(--panel); color:var(--text); border:1px solid var(--edge); border-radius:10px;
+  box-shadow:0 12px 34px rgba(0,0,0,.4);
+  font:400 13px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  letter-spacing:normal; text-transform:none; text-align:left; white-space:normal; cursor:auto;
+}
+@media (prefers-color-scheme: light) { .help-bubble { box-shadow:0 12px 30px rgba(20,25,40,.16); } }
+.help:hover > .help-bubble, .help:focus > .help-bubble, .help:focus-within > .help-bubble { display:block; }
+.help-title { display:block; font-weight:650; font-size:13px; margin-bottom:5px; color:var(--accent); }
+.help-bubble code { background:var(--bg); border:1px solid var(--edge); border-radius:4px;
+                    padding:1px 4px; font:12px ui-monospace,monospace; }
+.help-bubble b, .help-bubble strong { color:var(--text); font-weight:650; }
+/* Anchored to the right for markers near the right edge, so the bubble stays on screen. */
+.help.rt > .help-bubble { left:auto; right:-10px; }
+/* Below the fold of a tall page the bubble is better placed above the marker. */
+.help.up > .help-bubble { top:auto; bottom:calc(100% + 9px); }
+.help-missing { border-color:#f2666a; color:#f2666a; }
+
+/* Header identity chips: label above value, so "char" is unambiguously the tokenizer. */
+.chips { display:flex; gap:18px; flex-wrap:wrap; }
+.chip { display:flex; flex-direction:column; gap:1px; line-height:1.25; }
+.chip-label { display:flex; align-items:center; font-size:10px; text-transform:uppercase;
+              letter-spacing:.07em; color:var(--muted); font-weight:600; }
+.chip-value { font-size:13px; font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; }
+
+/* Run control */
+select {
+  width:100%; background:var(--bg); color:var(--text); border:1px solid var(--edge);
+  border-radius:7px; padding:9px 11px; font:14px/1.5 ui-monospace,monospace;
+}
+label.check { display:flex; align-items:center; gap:7px; font-size:13px; text-transform:none;
+              letter-spacing:normal; color:var(--text); padding:8px 0; margin:0; }
+label.check input { width:15px; height:15px; accent-color:var(--accent); margin:0; }
+button.ghost { background:transparent; color:var(--muted); border:1px solid var(--edge); }
+button.ghost:hover { color:var(--text); border-color:var(--accent); filter:none; }
+.run-status { display:flex; align-items:center; gap:9px; flex-wrap:wrap;
+              background:var(--bg); border:1px solid var(--edge); border-left:3px solid var(--edge);
+              border-radius:0 8px 8px 0; padding:11px 14px; font-size:14px; }
+.run-status.busy { border-left-color:var(--accent); }
+.run-status.good { border-left-color:var(--good); }
+.run-status.bad  { border-left-color:#f2666a; }
+.run-dot { width:8px; height:8px; border-radius:50%; background:var(--muted); flex:none; }
+.run-status.busy .run-dot { background:var(--accent); animation:pulse 1.4s ease-in-out infinite; }
+.run-status.good .run-dot { background:var(--good); }
+.run-status.bad  .run-dot { background:#f2666a; }
+@keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:.25 } }
+.run-err { flex-basis:100%; color:#f2666a; font-size:13px; font-family:ui-monospace,monospace; }
+@media (prefers-reduced-motion: reduce) { .run-status.busy .run-dot { animation:none } }
+
+/* Data tables: corpora, checkpoints, benchmark and study results.
+   Named dtable rather than table or grid because .grid is already the SVG chart's
+   gridlines, and a collision there is invisible until the chart quietly restyles. */
+.dtable { width:100%; border-collapse:collapse; font-size:13px; }
+.dtable th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.06em;
+             color:var(--muted); font-weight:600; padding:0 10px 8px 0; border-bottom:1px solid var(--edge); }
+.dtable td { padding:10px 10px 10px 0; border-bottom:1px solid var(--edge); vertical-align:top; }
+.dtable tr:last-child td { border-bottom:none; }
+.dtable .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.dtable th.num { text-align:right; }
+.dtable tr.best { background:color-mix(in srgb, var(--good) 9%, transparent); }
+.dtable tr.best td:first-child { color:var(--good); font-weight:700; }
+/* A finished task's result. Not .run-status: that is a centred flex row, which
+   stretches a block of stat tiles into a tall column with the caption stranded
+   beside it. This is an ordinary block that happens to share the accent stripe. */
+.result { background:var(--bg); border:1px solid var(--edge); border-left:3px solid var(--good);
+          border-radius:0 8px 8px 0; padding:12px 40px 12px 14px; margin-bottom:14px;
+          position:relative; font-size:14px; }
+.result.bad { border-left-color:#f2666a; }
+.result > .linkish { position:absolute; top:10px; right:12px; margin:0; }
+.result .stats { margin-top:10px; }
+.small { font-size:12px; }
+.mono { font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; word-break:break-word; }
+.ready { color:var(--good); font-weight:700; }
+.notready { color:var(--muted); }
+.tag { font-size:10px; text-transform:uppercase; letter-spacing:.05em; padding:1px 6px;
+       border-radius:99px; border:1px solid var(--edge); color:var(--muted); vertical-align:middle; }
+.tag.on { color:var(--good); border-color:var(--good); }
+.tok-answer { color:var(--good); font-weight:650; }
+
+/* Row actions and inline option groups. */
+.actions { white-space:nowrap; }
+.actions button { margin:0 0 4px 6px; padding:6px 11px; font-size:12.5px; }
+.actions button:first-child { margin-left:0; }
+button.danger { background:transparent; color:#f2666a; border:1px solid var(--edge); }
+button.danger:hover:not(:disabled) { border-color:#f2666a; filter:none; }
+button:disabled { opacity:.4; cursor:not-allowed; filter:none; }
+button.linkish { background:transparent; border:none; color:var(--muted); text-decoration:underline;
+                 padding:0 0 0 4px; font-size:13px; margin-left:auto; }
+button.linkish:hover { color:var(--text); filter:none; }
+.genopts { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+label.inline { display:inline-flex; align-items:center; gap:5px; font-size:11px;
+               text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0; }
+label.inline input[type=number] { width:76px; padding:4px 6px; font-size:12px; margin:0; }
+label.inline input[type=checkbox] { width:14px; height:14px; accent-color:var(--accent); margin:0; }
+.checkrow { display:flex; flex-wrap:wrap; gap:14px; margin:4px 0 10px; }
+.checkrow label.inline { text-transform:none; font-size:13px; letter-spacing:normal; color:var(--text); }
+
+/* Guide page */
+.guide-group { margin-bottom:26px; }
+.guide-group > h3 { font-size:12px; text-transform:uppercase; letter-spacing:.08em;
+                    color:var(--accent); margin:0 0 10px; font-weight:650; }
+.guide-item { border-top:1px solid var(--edge); padding:13px 0; }
+.guide-item:first-of-type { border-top:none; padding-top:0; }
+.guide-item h4 { margin:0 0 5px; font-size:14px; font-weight:650; }
+.guide-item p { margin:0; font-size:13.5px; line-height:1.62; color:var(--muted); }
+.guide-item code { background:var(--bg); border:1px solid var(--edge); border-radius:4px;
+                   padding:1px 4px; font:12px ui-monospace,monospace; }
+.guide-item b, .guide-item strong { color:var(--text); }
+.guide-toc { display:flex; flex-wrap:wrap; gap:8px; }
+.guide-toc a { font-size:12px; padding:4px 10px; border:1px solid var(--edge); border-radius:99px;
+               color:var(--muted); text-decoration:none; }
+.guide-toc a:hover { color:var(--text); border-color:var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>toy LLM <span class="muted">pure Go, zero dependencies</span></h1>
+  <nav>
+    <a href="/" {{if eq .Nav "dashboard"}}class="active"{{end}}>Training</a>
+    <a href="/run" {{if eq .Nav "run"}}class="active"{{end}}>New run</a>
+    <a href="/corpus" {{if eq .Nav "corpus"}}class="active"{{end}}>Corpora</a>
+    <a href="/checkpoints" {{if eq .Nav "checkpoints"}}class="active"{{end}}>Checkpoints</a>
+    <a href="/tokenizer" {{if eq .Nav "tokenizer"}}class="active"{{end}}>Tokenizer</a>
+    <a href="/study" {{if eq .Nav "study"}}class="active"{{end}}>Study</a>
+    <a href="/playground" {{if eq .Nav "playground"}}class="active"{{end}}>Playground</a>
+    <a href="/chat" {{if eq .Nav "chat"}}class="active"{{end}}>Chat</a>
+    <a href="/guide" {{if eq .Nav "guide"}}class="active"{{end}}>Guide</a>
+  </nav>
+  <div class="chips" style="margin-left:auto">
+    <span class="chip">
+      <span class="chip-label">parameters{{help "params"}}</span>
+      <span class="chip-value">{{.Params}}</span>
+    </span>
+    <span class="chip">
+      <span class="chip-label">tokenizer{{help "tokenizer"}}</span>
+      <span class="chip-value">{{.Tokenizer}}</span>
+    </span>
+    <span class="chip">
+      <span class="chip-label">vocabulary{{helpAt "rt" "vocab"}}</span>
+      <span class="chip-value">{{.VocabSize}} tokens</span>
+    </span>
+    <span class="chip">
+      <span class="chip-label">corpus{{helpAt "rt" "corpus"}}</span>
+      <span class="chip-value">{{.Corpus}}</span>
+    </span>
+  </div>
+</header>
+<main>
+{{end}}
+
+{{define "foot"}}
+</main>
+</body>
+</html>
+{{end}}
