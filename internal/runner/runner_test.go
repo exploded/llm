@@ -166,3 +166,51 @@ func TestEveryTokenizerBuilds(t *testing.T) {
 		}
 	}
 }
+
+// TestAllowedMasksIdsTheCorpusNeverUses checks the sampler mask a run hands to
+// generation covers exactly the ids its training text contains.
+//
+// BPE seeds all 256 byte values, so most of the vocabulary of a small corpus is
+// tokens that are never a training target. The mask is what stops generation
+// emitting them; if it were wrong in the permissive direction the failure would
+// only show up as junk in a sample hundreds of steps later.
+func TestAllowedMasksIdsTheCorpusNeverUses(t *testing.T) {
+	dir := tinyCorpusDir(t)
+	run, err := Build(tinySpec(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Allowed) != run.Tok.VocabSize() {
+		t.Fatalf("mask covers %d ids, want one per vocabulary entry (%d)",
+			len(run.Allowed), run.Tok.VocabSize())
+	}
+
+	for _, id := range run.Tokens.Train {
+		if !run.Allowed[id] {
+			t.Fatalf("id %d occurs in training but is masked", id)
+		}
+	}
+
+	present := make(map[int]bool, len(run.Tokens.Train))
+	for _, id := range run.Tokens.Train {
+		present[id] = true
+	}
+	allowed := 0
+	for id, ok := range run.Allowed {
+		if ok {
+			allowed++
+			if !present[id] {
+				t.Errorf("id %d is allowed but never occurs in training", id)
+			}
+		}
+	}
+	// The corpus is one repeated sentence, so the gap should be dramatic. A mask
+	// that allowed most of the vocabulary would pass every check above while
+	// masking nothing that matters.
+	if allowed*4 > run.Tok.VocabSize() {
+		t.Errorf("mask allows %d of %d ids; expected the corpus to use far less of the vocabulary",
+			allowed, run.Tok.VocabSize())
+	}
+	t.Logf("corpus uses %d of %d ids; %d masked", allowed, run.Tok.VocabSize(),
+		run.Tok.VocabSize()-allowed)
+}

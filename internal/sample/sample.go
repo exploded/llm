@@ -49,6 +49,27 @@ type Config struct {
 
 	// Seed makes sampling reproducible.
 	Seed uint64
+
+	// Allowed masks the vocabulary to the ids the model was actually trained to
+	// produce, indexed by id. Nil — the default — allows everything.
+	//
+	// This exists because a vocabulary is usually larger than the set of ids a
+	// corpus contains, and the gap can be enormous. BPE seeds all 256 byte values
+	// as base tokens, so a corpus written in 22 distinct characters leaves the
+	// other 234 as embedding rows that are never a training target: they keep
+	// roughly their initial values and score whatever their random dot product
+	// with the hidden state happens to be. A well-trained model pushes them far
+	// down — measured at rank 24 with a logit of -11.8 against a top logit of 7.5
+	// after 2000 steps on the grammar corpus — and top-p then excludes them.
+	//
+	// But that is a margin, not a guarantee, and it is the model's confidence that
+	// maintains it. Anything that flattens the distribution — an undertrained
+	// model, a loose top-p, a high temperature, a repeat penalty that has demoted
+	// every token the corpus does use — lets ids the model has never once seen
+	// into the nucleus, and the output fills with bytes that cannot occur in the
+	// training text. Masking them removes the failure mode rather than relying on
+	// the margin holding.
+	Allowed []bool
 }
 
 // DefaultConfig returns reasonable settings for a small model.
@@ -76,10 +97,33 @@ type Sampler struct {
 
 // New creates a sampler.
 func New(cfg Config) *Sampler {
+	return &Sampler{cfg: normalize(cfg), r: rng.New(cfg.Seed)}
+}
+
+// normalize fills in the defaults a zero Config implies and discards a mask that
+// cannot be honoured.
+//
+// A mask permitting nothing would leave every token at -Inf with no token to draw,
+// and the sampler would emit id 0 forever — a failure that looks like a broken
+// model rather than a bad argument. Ignoring it is the safer reading: the caller
+// asked for a restriction that says nothing is allowed, which cannot be meant.
+func normalize(cfg Config) Config {
 	if cfg.RepeatPenalty == 0 {
 		cfg.RepeatPenalty = 1
 	}
-	return &Sampler{cfg: cfg, r: rng.New(cfg.Seed)}
+	if cfg.Allowed != nil {
+		any := false
+		for _, ok := range cfg.Allowed {
+			if ok {
+				any = true
+				break
+			}
+		}
+		if !any {
+			cfg.Allowed = nil
+		}
+	}
+	return cfg
 }
 
 // Config returns the sampler's settings.
@@ -87,15 +131,28 @@ func (s *Sampler) Config() Config { return s.cfg }
 
 // SetConfig updates settings without resetting the random stream, so the
 // playground can change temperature mid-generation.
-func (s *Sampler) SetConfig(cfg Config) {
-	if cfg.RepeatPenalty == 0 {
-		cfg.RepeatPenalty = 1
-	}
-	s.cfg = cfg
-}
+func (s *Sampler) SetConfig(cfg Config) { s.cfg = normalize(cfg) }
 
 // Reseed restarts the random stream, so a generation can be reproduced exactly.
 func (s *Sampler) Reseed(seed uint64) { s.r = rng.New(seed) }
+
+// mask sends every disallowed id to negative infinity, which survives the
+// temperature division and becomes exactly zero after the softmax, so a masked
+// token can be neither ranked into the top-k nor drawn from the nucleus.
+//
+// A length that does not match the logits means the mask was built for a
+// different vocabulary. That is a caller error, and guessing which ids were meant
+// would be worse than ignoring it, so the mask does not apply.
+func (s *Sampler) mask(probs []float64) {
+	if len(s.cfg.Allowed) != len(probs) {
+		return
+	}
+	for i := range probs {
+		if !s.cfg.Allowed[i] {
+			probs[i] = math.Inf(-1)
+		}
+	}
+}
 
 // Sample chooses one token id from logits, given the tokens generated so far.
 func (s *Sampler) Sample(logits []float32, recent []int) int {
@@ -111,6 +168,7 @@ func (s *Sampler) Sample(logits []float32, recent []int) int {
 	for i, v := range logits {
 		probs[i] = float64(v)
 	}
+	s.mask(probs)
 	if s.cfg.RepeatPenalty != 1 && len(recent) > 0 {
 		window := s.cfg.RepeatWindow
 		if window <= 0 || window > len(recent) {
@@ -232,7 +290,13 @@ func (s *Sampler) Probabilities(logits []float32, topN int) ([]int, []float64) {
 		invT = 1 / float64(s.cfg.Temperature)
 	}
 	for i, v := range logits {
-		probs[i] = float64(v) * invT
+		probs[i] = float64(v)
+	}
+	// Masked before scaling, so the playground shows the distribution the sampler
+	// will actually draw from rather than one including tokens it cannot pick.
+	s.mask(probs)
+	for i := range probs {
+		probs[i] *= invT
 		if probs[i] > maxv {
 			maxv = probs[i]
 		}

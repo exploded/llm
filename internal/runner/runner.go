@@ -222,6 +222,12 @@ type Run struct {
 	// ModelCfg is the resolved model configuration, which the spec alone does not
 	// determine — the vocabulary size comes from the trained tokenizer.
 	ModelCfg nn.Config
+
+	// Allowed marks, by token id, the ids that occur in the training split. It is
+	// handed to the sampler so generation cannot emit a token the model was never
+	// trained to produce. See sample.Config.Allowed for why that gap exists and
+	// why it is worth closing.
+	Allowed []bool
 }
 
 // Build resolves a spec into a run: loads the corpus, trains the tokenizer,
@@ -302,19 +308,48 @@ func Build(spec Spec, dir string) (_ *Run, err error) {
 	// informative signal available — far more than the loss number, which cannot
 	// distinguish "learning English" from "learning to repeat the most common
 	// token".
+	allowed := allowedTokens(tokens.Train, tok)
+
 	tr.Sampler = func(m *nn.GPT, maxTokens int) string {
 		return train.Generate(m, tok, train.GenerateConfig{
 			Prompt:    "\n",
 			MaxTokens: maxTokens,
 			UseCache:  true,
-			Sampling:  sample.Config{Temperature: 0.8, TopK: 40, TopP: 0.95, Seed: 7},
+			Sampling: sample.Config{
+				Temperature: 0.8, TopK: 40, TopP: 0.95, Seed: 7,
+				Allowed: allowed,
+			},
 		})
 	}
 
 	return &Run{
 		Spec: spec, Model: model, Tok: tok, Corpus: corpus,
-		Tokens: tokens, Trainer: tr, ModelCfg: cfg,
+		Tokens: tokens, Trainer: tr, ModelCfg: cfg, Allowed: allowed,
 	}, nil
+}
+
+// allowedTokens marks every id the training split contains.
+//
+// Special tokens are marked too, even when the base corpus never uses one. They
+// are not vocabulary the model guesses at — a chat template emits them at fixed
+// positions and generation stops on one — so masking them would leave a stop
+// token that can never be reached, which is a worse failure than the one being
+// prevented.
+func allowedTokens(train []int, tok tokenizer.Tokenizer) []bool {
+	allowed := make([]bool, tok.VocabSize())
+	for _, id := range train {
+		if id >= 0 && id < len(allowed) {
+			allowed[id] = true
+		}
+	}
+	if sp := tok.Specials(); sp != nil {
+		for _, name := range sp.Names() {
+			if id, ok := sp.ID(name); ok && id >= 0 && id < len(allowed) {
+				allowed[id] = true
+			}
+		}
+	}
+	return allowed
 }
 
 func buildTokenizer(spec Spec, corpus string) (tokenizer.Tokenizer, error) {

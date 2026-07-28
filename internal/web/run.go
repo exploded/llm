@@ -446,6 +446,24 @@ func (s *Server) install(gen uint64, built *runner.Run) bool {
 	return true
 }
 
+// allowedTokens returns the mask of ids the live model was trained to produce,
+// or nil when that cannot be established.
+//
+// Only a run built in this process knows which ids its corpus contained, and the
+// mask is only valid for the tokenizer it was computed from. A checkpoint loaded
+// from disk carries neither its corpus nor its token counts, and a fine-tuned
+// chat model has a tokenizer of its own — so the identity check is what stops a
+// mask built for one vocabulary being applied to a different one, where it would
+// ban perfectly good tokens.
+func (s *Server) allowedTokens() []bool {
+	s.runMu.RLock()
+	defer s.runMu.RUnlock()
+	if s.built == nil || s.opts.Tokenizer != s.built.Tok {
+		return nil
+	}
+	return s.built.Allowed
+}
+
 // snapshotOpts returns the current model/tokenizer/corpus under lock.
 func (s *Server) snapshotOpts() Options {
 	s.runMu.RLock()

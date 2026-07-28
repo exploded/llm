@@ -221,3 +221,56 @@ func TestTinyTopPStillReturnsSomething(t *testing.T) {
 		t.Errorf("degenerate top-p returned %d", got)
 	}
 }
+
+// TestAllowedMaskExcludesUntrainedIds checks that a masked id is never drawn,
+// even when it holds the largest logit in the vocabulary.
+//
+// The largest logit is the case worth testing: a token the model was never
+// trained on has no reason to score low, and the whole point of the mask is to
+// hold when the model's own confidence does not.
+func TestAllowedMaskExcludesUntrainedIds(t *testing.T) {
+	// Id 2 outscores everything; only ids 0, 1 and 4 are allowed.
+	l := logits(1, 2, 9, 1, 1)
+	allowed := []bool{true, true, false, false, true}
+
+	s := New(Config{Temperature: 1, TopK: 40, TopP: 0.95, Seed: 1, Allowed: allowed})
+	for i := 0; i < 500; i++ {
+		got := s.Sample(l, nil)
+		if !allowed[got] {
+			t.Fatalf("sampled masked id %d", got)
+		}
+	}
+
+	// Greedy must skip it too, rather than taking the argmax it was told not to.
+	g := New(Config{Temperature: 0, Seed: 1, Allowed: allowed})
+	if got := g.Sample(l, nil); got != 1 {
+		t.Errorf("greedy returned %d, want 1 (the largest allowed logit)", got)
+	}
+
+	// And the playground's view has to agree with what the sampler will do, or it
+	// displays probability for a token that cannot be produced.
+	ids, ps := s.Probabilities(l, 5)
+	for i, id := range ids {
+		if !allowed[id] && ps[i] != 0 {
+			t.Errorf("masked id %d reported with probability %g, want 0", id, ps[i])
+		}
+	}
+}
+
+// TestAllowedMaskIgnoredWhenUnusable checks the two shapes of mask that cannot be
+// honoured are ignored rather than obeyed into a degenerate result.
+func TestAllowedMaskIgnoredWhenUnusable(t *testing.T) {
+	l := logits(1, 2, 9, 1, 1)
+
+	// Permitting nothing would leave no token to draw.
+	none := New(Config{Temperature: 0, Seed: 1, Allowed: make([]bool, 5)})
+	if got := none.Sample(l, nil); got != 2 {
+		t.Errorf("all-false mask returned %d, want 2 (the mask should be ignored)", got)
+	}
+
+	// A mask built for a different vocabulary size cannot be aligned to these ids.
+	wrong := New(Config{Temperature: 0, Seed: 1, Allowed: []bool{true, true}})
+	if got := wrong.Sample(l, nil); got != 2 {
+		t.Errorf("mismatched mask returned %d, want 2 (the mask should be ignored)", got)
+	}
+}

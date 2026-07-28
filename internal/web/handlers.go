@@ -392,6 +392,7 @@ func (s *Server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		RepeatPenalty: float32(formFloat(r, "repeat", 1.0)),
 		RepeatWindow:  64,
 		Seed:          uint64(formFloat(r, "seed", 1)),
+		Allowed:       s.allowedTokens(),
 	}
 	maxTokens := int(formFloat(r, "max", 200))
 
